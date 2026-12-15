@@ -130,6 +130,57 @@ describe("echo tool", () => {
   });
 });
 
+describe("ping tool", () => {
+  it("replies PONG by default", async () => {
+    const { client } = await setupClientServer();
+    const result = await client.callTool({ name: "ping", arguments: {} });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ reply: "PONG" });
+  });
+
+  it("replies with the provided message", async () => {
+    const { client } = await setupClientServer();
+
+    const result = await client.callTool({
+      name: "ping",
+      arguments: { message: "hello" },
+    });
+
+    expect(result.structuredContent).toEqual({ reply: "hello" });
+  });
+});
+
+describe("start_job tool", () => {
+  it("returns a jobId at once with the requested duration", async () => {
+    const { client } = await setupClientServer();
+
+    const result = await client.callTool({
+      name: "start_job",
+      arguments: { durationMs: 5 },
+    });
+
+    const { jobId, durationMs } = Schema.decodeUnknownSync(
+      Schema.Struct({ jobId: Schema.String, durationMs: Schema.Number }),
+    )(result.structuredContent);
+
+    expect(jobId).not.toBe("");
+    expect(durationMs).toBe(5);
+  });
+
+  it("picks a random duration within 0-10 s when none is given", async () => {
+    const { client } = await setupClientServer();
+    const result = await client.callTool({ name: "start_job", arguments: {} });
+
+    const { durationMs } = Schema.decodeUnknownSync(
+      Schema.Struct({ durationMs: Schema.Number }),
+    )(result.structuredContent);
+
+    expect(durationMs).toBeGreaterThanOrEqual(0);
+    expect(durationMs).toBeLessThanOrEqual(10_000);
+  });
+});
+
 describe("elicit_echo tool", () => {
   it("echoes the message the user provides via elicitation", async () => {
     const { client } = await setupClientServer({

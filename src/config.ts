@@ -17,6 +17,16 @@ const configEffect = EffectConfig.all({
     ["error", "warn", "info", "debug"],
     "LOG_LEVEL",
   ).pipe(EffectConfig.withDefault("info")),
+  // Development only: treats every caller as this one principal so webhook
+  // delivery can be tried without authentication. Empty leaves webhooks off.
+  EVENTS_WEBHOOK_PRINCIPAL: EffectConfig.String(
+    "EVENTS_WEBHOOK_PRINCIPAL",
+  ).pipe(EffectConfig.withDefault("")),
+  // Development only: comma-separated origins, such as http://127.0.0.1:8599,
+  // exempt from the https and private-address rules for webhook receivers.
+  EVENTS_TRUSTED_ORIGINS: EffectConfig.String("EVENTS_TRUSTED_ORIGINS").pipe(
+    EffectConfig.withDefault(""),
+  ),
 });
 
 export type Config = Effect.Success<typeof configEffect>;

@@ -5,33 +5,36 @@ import { Effect } from "effect";
 import { logger } from "./logger.ts";
 import { getConfig } from "./config.ts";
 import { registerTools } from "./tools.ts";
+import { type ExampleEvents, exampleEvents } from "./events.ts";
 import { getSkillsInstructions, registerSkills } from "./skills.ts";
 import { runMcpEffect } from "./lib/utils.ts";
 
-const getServer = () => {
+const getServer = (events: ExampleEvents) => {
   const config = getConfig();
   const instructions = getSkillsInstructions();
 
+  // One shared EventsExtension serves every per-request server. It registers
+  // the events/* methods and advertises the extension on each one.
   const server = new McpServer(
     {
       name: config.SERVER_NAME,
       version: config.SERVER_VERSION,
     },
-    instructions ? { instructions } : undefined,
+    { instructions, extensions: [events.extension] },
   );
 
-  registerTools(server);
+  registerTools(server, events);
   registerSkills(server);
 
   return server;
 };
 
 /** Creates the Express app and MCP handler used by the production entrypoint. */
-export function createApp() {
+export function createApp(events: ExampleEvents = exampleEvents) {
   // createMcpHandler runs the factory fresh per request (2026-07-28 spec: no
   // initialize/initialized handshake, no Mcp-Session-Id). It also answers
   // 2025-era clients automatically via a stateless per-request fallback.
-  const handler = createMcpHandler(getServer, {
+  const handler = createMcpHandler(() => getServer(events), {
     onerror: (error) => {
       void runMcpEffect(
         logger.error({ error: error.message }, "Error handling MCP request"),

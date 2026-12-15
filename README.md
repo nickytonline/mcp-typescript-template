@@ -13,6 +13,7 @@ This template provides:
 - **Oxlint anti-slop rules** - Vendored custom plugins in `tools/oxlint/anti-slop`, loaded by Vite+
 - **Docker** - Containerization support
 - **Example Tools** - `echo` and `elicit_echo` tools demonstrating tool implementation, structured output, annotations, and MCP elicitation
+- **Example Events extension** - `ping.received` and `job.updated` events (from the `ping` and `start_job` tools) delivered by poll, push or webhook through the SDK's `EventsExtension` (`io.modelcontextprotocol/events`)
 - **Example Agent Skill** - `example-server` published through the MCP Skills extension (`skills/list`, `skills/get`, and `resources/read`)
 
 ## Getting Started
@@ -142,6 +143,46 @@ Both tools declare an `outputSchema` and return `structuredContent` alongside th
 
 ## Agent skill
 
+### Events extension
+
+The template includes an example of the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) (`io.modelcontextprotocol/events`, protocol revision `2026-07-28` or later), served with the SDK's `EventsExtension` from `@modelcontextprotocol/server/ext/events`. Events is experimental in the SDK and may change in a minor release.
+
+A client lists the event types with `events/list` and subscribes to one. The SDK serves every delivery mode from one definition:
+
+- **Poll** (`events/poll`): the client asks for new events every `nextPollMs` (2 s here, set by `defaultNextPollMs`). Works everywhere, including stateless hosts.
+- **Push** (`events/stream`): one long-lived request, and the server sends each event as it happens, with heartbeats.
+- **Webhook** (`events/subscribe`): the server POSTs signed events to a URL the client supplies. Needs a caller identity, so it is off by default (see below).
+
+Three event types show the ways to feed it, all in `src/events.ts`:
+
+| Event type      | Kind      | Fired by                                          | Notes                                                                                    |
+| --------------- | --------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ping.received` | `check`   | the `ping` tool                                   | The SDK asks an upstream log what happened since a cursor, so clients can resume.         |
+| `job.updated`   | emit-only | `start_job`, at start and after a random 0-10 s   | `emit()` pushes each change. Subscribe with `{ "jobId": "..." }` to follow one job.       |
+| `timer.tick`    | emit-only | a timer, every 5 s while someone is subscribed    | Needs no tool call, so a subscriber sees events on its own. The timer stops with the last subscription. |
+
+`ping` replies `PONG` (or the message you send, like Redis `PING`) and `start_job` returns a `jobId` immediately. `echo` is unaffected.
+
+To watch it work, start the server and run the demo client, which uses the SDK's own client extension:
+
+```bash
+npm run dev
+npm run demo:events              # poll and push
+```
+
+For webhook delivery, the template has no authentication, so give the server a development principal and trust the demo receiver. Never use this in production:
+
+```bash
+EVENTS_WEBHOOK_PRINCIPAL=demo EVENTS_TRUSTED_ORIGINS=http://127.0.0.1:8599 npm run dev
+npm run demo:events -- --webhook
+```
+
+In a real server, replace `getPrincipal` in `src/events.ts` with the user your token verifier authenticates (for example `ctx.http?.authInfo?.extra?.sub`), and drop `EVENTS_WEBHOOK_PRINCIPAL`.
+
+The event buffer, ping log and job timers live in this process, so a restart loses them and clients holding old cursors get `truncated`. With several replicas, use a shared `WebhookSubscriptionStore` and your own durable upstream. See the SDK's [Serve events](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/servers/events.md) guide.
+
+Clients that do not support Events still see `ping` and `start_job` as ordinary tools.
+
 The template bundles an [example Agent Skill](skills/example-server/SKILL.md) that tells a client how to use `echo` and `elicit_echo`, and how to replace that guidance. On protocol revision `2026-07-28` or later, `server/discover` advertises `io.modelcontextprotocol/skills`. Clients that support the extension call `skills/list` or `skills/get` for `skill://example-server/SKILL.md`, then read the same bytes with `resources/read`. The listing includes a file manifest with SHA-256 digests and byte sizes, plus `ttlMs` and `cacheScope` freshness hints. Directory reads are left unimplemented.
 
 Add another skill by creating `skills/<name>/SKILL.md` whose frontmatter `name` matches `<name>`. The server publishes valid, non-hidden skill directories under `skills/`. Coding skills in `.agents/skills/` stay local to this repository and are separate from the skills the running server publishes.
@@ -190,6 +231,8 @@ mcp-typescript-template/
 │   ├── index.ts          # Effect startup and shutdown
 │   ├── tools.ts          # Tool registration (registerTools) and logic
 │   ├── tools.test.ts     # Integration tests (in-memory client/server)
+│   ├── events.ts         # MCP Events extension (poll, push, webhook) with example event types
+│   ├── events.test.ts    # End-to-end poll, push and webhook tests with the SDK client
 │   ├── skills.ts         # Bundled Agent Skills and MCP Skills extension
 │   ├── skills.test.ts    # Skill discovery, manifest, and resource tests
 │   ├── config.ts         # Env var loading and validation (Effect Config)

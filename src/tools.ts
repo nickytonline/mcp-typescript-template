@@ -5,7 +5,9 @@ import type {
   ServerContext,
 } from "@modelcontextprotocol/server";
 import { inputRequired, inputResponse } from "@modelcontextprotocol/server";
+import { randomUUID } from "node:crypto";
 import { Effect, Result, Schema } from "effect";
+import { type ExampleEvents, exampleEvents } from "./events.ts";
 import { toMcpSchema } from "./lib/mcp-schema.ts";
 import {
   createErrorResult,
@@ -43,6 +45,48 @@ const EchoOutputSchema = toMcpSchema(
   }),
 );
 
+const PingInputSchema = toMcpSchema(
+  Schema.Struct({
+    message: Schema.optional(
+      Schema.String.annotate({
+        description: "Optional message to reply with instead of PONG",
+      }),
+    ),
+  }),
+);
+
+const PingOutputSchema = toMcpSchema(
+  Schema.Struct({
+    reply: Schema.String.annotate({
+      description: "PONG, or the message that was sent",
+    }),
+  }),
+);
+
+const MAX_JOB_MS = 60_000;
+const DEFAULT_MAX_RANDOM_JOB_MS = 10_000;
+
+const StartJobInputSchema = toMcpSchema(
+  Schema.Struct({
+    durationMs: Schema.optional(
+      Schema.Number.annotate({
+        description: `Optional fixed job duration in milliseconds (max ${MAX_JOB_MS}). Omit for a random duration between 0 and ${DEFAULT_MAX_RANDOM_JOB_MS} ms.`,
+      }),
+    ),
+  }),
+);
+
+const StartJobOutputSchema = toMcpSchema(
+  Schema.Struct({
+    jobId: Schema.String.annotate({
+      description: "Handle for the job; job.* events carry the same id",
+    }),
+    durationMs: Schema.Number.annotate({
+      description: "How long the job will take before job.completed fires",
+    }),
+  }),
+);
+
 const AcceptedElicitationSchema = Schema.Struct({
   message: Schema.String,
 });
@@ -53,7 +97,10 @@ const AcceptedElicitationSchema = Schema.Struct({
  * spec serves each request from a fresh instance — there is no per-connection
  * session to register tools once for).
  */
-export function registerTools(server: McpServer): void {
+export function registerTools(
+  server: McpServer,
+  events: ExampleEvents = exampleEvents,
+): void {
   server.registerTool(
     "elicit_echo",
     {
@@ -90,6 +137,44 @@ export function registerTools(server: McpServer): void {
       },
     },
     (args, ctx) => runMcpEffect(echo(args, ctx)),
+  );
+
+  server.registerTool(
+    "ping",
+    {
+      title: "Ping",
+      description:
+        "Redis-style PING: replies PONG, or the message you send. Also records a ping.received event for clients subscribed through the Events extension.",
+      inputSchema: PingInputSchema,
+      outputSchema: PingOutputSchema,
+      // Publishing to the event buffer changes server state, so this tool is
+      // not read-only, unlike echo.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args, ctx) => runMcpEffect(ping(args, ctx, events)),
+  );
+
+  server.registerTool(
+    "start_job",
+    {
+      title: "Start Job",
+      description:
+        "Starts a fake background job and returns its jobId right away. The job finishes after a random delay (0-10 s unless durationMs is set). Subscribe to the job.updated event, optionally with this jobId, to see it start and complete.",
+      inputSchema: StartJobInputSchema,
+      outputSchema: StartJobOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args, ctx) => runMcpEffect(startJob(args, ctx, events)),
   );
 }
 
@@ -216,5 +301,87 @@ function echo(
     yield* logger.info({ toolName, requestId }, "Tool executed");
 
     return createTextResult(data);
+  });
+}
+
+/**
+ * Replies like Redis PING and records a `ping.received` event. The event is
+ * the Events extension example: subscribe to it (poll, push or webhook) and
+ * call this tool to see it arrive.
+ */
+function ping(
+  args: { message?: string | undefined },
+  ctx: ServerContext,
+  events: ExampleEvents,
+): Effect.Effect<CallToolResult> {
+  return Effect.gen(function* () {
+    const toolName = "ping";
+    const requestId = ctx.mcpReq.id;
+    const data = { reply: args.message ?? "PONG" };
+
+    events.recordPing(data.reply);
+    yield* logger.info({ toolName, requestId }, "Tool executed");
+
+    return createTextResult(data);
+  });
+}
+
+/**
+ * Fake long-running work. Returns a `jobId` handle immediately (there is no
+ * transport session to hang state on, so the client carries the handle) and
+ * finishes later. Both changes are emitted as `job.updated` events, which
+ * subscribers can filter by `jobId`. The timer lives in this process: a
+ * restart drops any job still running. Use a real job queue for work that
+ * must survive restarts.
+ */
+function startJob(
+  args: { durationMs?: number | undefined },
+  ctx: ServerContext,
+  events: ExampleEvents,
+): Effect.Effect<CallToolResult> {
+  return Effect.gen(function* () {
+    const toolName = "start_job";
+    const requestId = ctx.mcpReq.id;
+    const jobId = randomUUID();
+
+    const durationMs = Math.round(
+      Math.min(
+        Math.max(
+          args.durationMs ?? Math.random() * DEFAULT_MAX_RANDOM_JOB_MS,
+          0,
+        ),
+        MAX_JOB_MS,
+      ),
+    );
+
+    const publish = (status: "started" | "completed") =>
+      Effect.tryPromise({
+        try: () => events.emitJobUpdate({ jobId, status }),
+        catch: (error) => error,
+      }).pipe(
+        Effect.catch((error) =>
+          logger.error(
+            {
+              toolName,
+              jobId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            "Failed to emit job event",
+          ),
+        ),
+      );
+
+    yield* publish("started");
+    // unref() so a pending job never keeps the process alive during shutdown.
+    setTimeout(() => {
+      void runMcpEffect(publish("completed"));
+    }, durationMs).unref();
+
+    yield* logger.info(
+      { toolName, requestId, jobId, durationMs },
+      "Tool executed",
+    );
+
+    return createTextResult({ jobId, durationMs });
   });
 }

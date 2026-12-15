@@ -42,6 +42,8 @@ src/
   index.ts       # Effect startup and shutdown; runs the app on PORT
   tools.ts       # registerTools() wiring + per-tool logic functions
   tools.test.ts  # colocated integration tests (in-memory client/server)
+  events.ts      # MCP Events extension (poll/push/webhook) via the SDK EventsExtension
+  events.test.ts # end-to-end poll, push and webhook tests with the SDK client
   skills.ts      # bundled Agent Skills and MCP Skills extension handlers
   skills.test.ts # skill discovery, manifest integrity, and resource tests
   config.ts      # Env var loading and validation via Effect Config
@@ -71,6 +73,7 @@ Config files (`vite.config.ts`, `tsconfig.json`, `mise.toml`, `Dockerfile`) live
 - Genuine execution failures return `isError: true` (via `createErrorResult`), not thrown; valid outcomes (e.g. a user declining an elicitation) are normal results
 - Stateless per the MCP 2026-07-28 spec: no session handshake or `Mcp-Session-Id`; `createMcpHandler` creates a fresh server per request and supports older clients through its fallback.
 - `GET /health` is a plain liveness endpoint (used by the Docker healthcheck) — `GET /mcp` itself is routed to the MCP handler and no longer doubles as one
+- Events: one shared `EventsExtension` (`src/events.ts`) is passed to every per-request `McpServer` through `extensions`; tools feed it with `recordPing()` and `emitJobUpdate()`. Event payloads use `toMcpSchema()`. Webhooks need `getPrincipal`, which is off by default because the template has no auth
 - If a tool needs state across calls, mint an explicit handle and have the model pass it back as an argument on the next call — there is no transport-level session to hang state off anymore
 - Graceful shutdown on `SIGTERM`/`SIGINT` (closes the handler and HTTP server in parallel with `Effect.all`, then exits)
 
@@ -92,6 +95,8 @@ Defined and validated in `src/config.ts`:
 | `SERVER_NAME`    | `name` in `package.json`    | MCP server name                       |
 | `SERVER_VERSION` | `version` in `package.json` | MCP server version                    |
 | `LOG_LEVEL`      | `info`                      | `error` / `warn` / `info` / `debug`   |
+| `EVENTS_WEBHOOK_PRINCIPAL` | —                 | Development only: treat every caller as this principal and turn webhook delivery on |
+| `EVENTS_TRUSTED_ORIGINS`   | —                 | Development only: comma-separated webhook receiver origins exempt from https rules |
 
 ## Coding Conventions
 

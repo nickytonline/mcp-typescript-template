@@ -19,6 +19,8 @@ describe("configuration", () => {
     vi.stubEnv("SERVER_NAME", undefined);
     vi.stubEnv("SERVER_VERSION", undefined);
     vi.stubEnv("LOG_LEVEL", undefined);
+    vi.stubEnv("EVENTS_WEBHOOK_PRINCIPAL", undefined);
+    vi.stubEnv("EVENTS_TRUSTED_ORIGINS", undefined);
 
     const { getConfig } = await importConfig();
 
@@ -28,6 +30,8 @@ describe("configuration", () => {
       SERVER_NAME: packageJson.name,
       SERVER_VERSION: packageJson.version,
       LOG_LEVEL: "info",
+      EVENTS_WEBHOOK_PRINCIPAL: "",
+      EVENTS_TRUSTED_ORIGINS: "",
     });
   });
 
@@ -37,6 +41,8 @@ describe("configuration", () => {
     vi.stubEnv("SERVER_NAME", "custom-server");
     vi.stubEnv("SERVER_VERSION", "2.0.0");
     vi.stubEnv("LOG_LEVEL", "debug");
+    vi.stubEnv("EVENTS_WEBHOOK_PRINCIPAL", "dev-user");
+    vi.stubEnv("EVENTS_TRUSTED_ORIGINS", "http://127.0.0.1:8599");
 
     const { getConfig } = await importConfig();
 
@@ -46,6 +52,8 @@ describe("configuration", () => {
       SERVER_NAME: "custom-server",
       SERVER_VERSION: "2.0.0",
       LOG_LEVEL: "debug",
+      EVENTS_WEBHOOK_PRINCIPAL: "dev-user",
+      EVENTS_TRUSTED_ORIGINS: "http://127.0.0.1:8599",
     });
   });
 
