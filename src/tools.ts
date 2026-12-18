@@ -82,32 +82,14 @@ const StartJobOutputSchema = toMcpSchema(
       description: "Handle for the job; job.* events carry the same id",
     }),
     durationMs: Schema.Number.annotate({
-      description: "How long the job will take before job.completed fires",
+      description: "How long the job will take before it completes",
     }),
-  }),
-);
-
-const EmitTestEventInputSchema = toMcpSchema(
-  Schema.Struct({
-    message: Schema.String.annotate({
-      description: "The message to put in the test.message event",
-    }),
-    topic: Schema.optional(
-      Schema.String.annotate({
-        description:
-          "Optional topic. Subscriptions with a topic filter only receive matching messages.",
-      }),
-    ),
-  }),
-);
-
-const EmitTestEventOutputSchema = toMcpSchema(
-  Schema.Struct({
-    message: Schema.String,
-    topic: Schema.optional(Schema.String),
-    subscriptions: Schema.Number.annotate({
+    subscribe: Schema.Struct({
+      name: Schema.String,
+      arguments: Schema.Struct({ jobId: Schema.String }),
+    }).annotate({
       description:
-        "Open test.message subscriptions when the event was emitted, before topic filters. 0 means nobody is listening.",
+        "Which event to subscribe to for this job. Subscribing is the client's job. Subscribe before starting a job to see it start as well as complete.",
     }),
   }),
 );
@@ -222,7 +204,7 @@ export function registerTools(
     {
       title: "Start Job",
       description:
-        "Starts a fake background job and returns its jobId right away. The job finishes after a random delay (0-10 s unless durationMs is set). Subscribe to the job.updated event, optionally with this jobId, to see it start and complete.",
+        "Starts a fake background job and returns its jobId right away. The job finishes after a random delay (0-10 s unless durationMs is set). Updates arrive as job.updated events, but only for a client that has subscribed: starting a job does not subscribe you. Subscribe to job.updated before calling this to see both started and completed. Subscribing afterwards with the returned jobId only catches what has not happened yet.",
       inputSchema: StartJobInputSchema,
       outputSchema: StartJobOutputSchema,
       annotations: {
@@ -233,24 +215,6 @@ export function registerTools(
       },
     },
     (args, ctx) => runMcpEffect(startJob(args, ctx, events)),
-  );
-
-  server.registerTool(
-    "emit_test_event",
-    {
-      title: "Emit Test Event",
-      description:
-        "Emits a test.message event on demand, with an optional topic. Subscribe to test.message first (optionally with the same topic) to see it arrive. The result says how many subscriptions were open.",
-      inputSchema: EmitTestEventInputSchema,
-      outputSchema: EmitTestEventOutputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
-    },
-    (args, ctx) => runMcpEffect(emitTestEvent(args, ctx, events)),
   );
 
   server.registerTool(
@@ -492,50 +456,11 @@ function startJob(
       "Tool executed",
     );
 
-    return createTextResult({ jobId, durationMs });
-  });
-}
-
-/** Emits a `test.message` event on demand, so a subscriber can be tried out. */
-function emitTestEvent(
-  args: { message: string; topic?: string | undefined },
-  ctx: ServerContext,
-  events: ExampleEvents,
-): Effect.Effect<CallToolResult> {
-  return Effect.gen(function* () {
-    const toolName = "emit_test_event";
-    const requestId = ctx.mcpReq.id;
-    const subscriptions = events.subscriberCount("test.message");
-
-    const emitted = yield* Effect.tryPromise({
-      try: () => events.emitTestMessage(args.message, args.topic),
-      catch: (error) => error,
-    }).pipe(Effect.result);
-
-    if (Result.isFailure(emitted)) {
-      yield* logger.error(
-        {
-          toolName,
-          requestId,
-          error:
-            emitted.failure instanceof Error
-              ? emitted.failure.message
-              : String(emitted.failure),
-        },
-        "Tool execution failed",
-      );
-
-      return createErrorResult({ error: "Failed to emit the test event" });
-    }
-
-    yield* logger.info({ toolName, requestId, subscriptions }, "Tool executed");
-
-    const base = { message: args.message, subscriptions };
-
-    const data =
-      args.topic === undefined ? base : { ...base, topic: args.topic };
-
-    return createTextResult(data);
+    return createTextResult({
+      jobId,
+      durationMs,
+      subscribe: { name: "job.updated", arguments: { jobId } },
+    });
   });
 }
 

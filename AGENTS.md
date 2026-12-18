@@ -73,7 +73,7 @@ Config files (`vite.config.ts`, `tsconfig.json`, `mise.toml`, `Dockerfile`) live
 - Genuine execution failures return `isError: true` (via `createErrorResult`), not thrown; valid outcomes (e.g. a user declining an elicitation) are normal results
 - Stateless per the MCP 2026-07-28 spec: no session handshake or `Mcp-Session-Id`; `createMcpHandler` creates a fresh server per request and supports older clients through its fallback.
 - `GET /health` is a plain liveness endpoint (used by the Docker healthcheck) — `GET /mcp` itself is routed to the MCP handler and no longer doubles as one
-- Events: one shared `EventsExtension` (`src/events.ts`) is passed to every per-request `McpServer` through `extensions`; tools feed it with `recordPing()`, `emitJobUpdate()` and `emitTestMessage()`, and `events_status` / `end_subscriptions` read subscription state through `onSubscribe` / `onUnsubscribe` and `terminate()`. Event payloads use `toMcpSchema()`. Webhooks need `getPrincipal`, which is off by default because the template has no auth
+- Events: one shared `EventsExtension` (`src/events.ts`) is passed to every per-request `McpServer` through `extensions`; tools feed it with `recordPing()` and `emitJobUpdate()`, and `events_status` / `end_subscriptions` read subscription state through `onSubscribe` / `onUnsubscribe` and `terminate()`. Event payloads use `toMcpSchema()`. Webhooks need `getPrincipal`, which is off by default because the template has no auth
 - If a tool needs state across calls, mint an explicit handle and have the model pass it back as an argument on the next call — there is no transport-level session to hang state off anymore
 - Graceful shutdown on `SIGTERM`/`SIGINT` (closes the handler and HTTP server in parallel with `Effect.all`, then exits)
 

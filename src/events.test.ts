@@ -195,7 +195,6 @@ describe("events extension", () => {
     expect(types.map((type) => type.name).sort()).toEqual([
       "job.updated",
       "ping.received",
-      "test.message",
       "timer.tick",
     ]);
 
@@ -257,52 +256,12 @@ describe("events extension", () => {
     });
   }
 
-  it("emits test.message on demand and filters by topic", async () => {
-    const { url } = await startApp();
-    const { client, events } = await connect(url);
-
-    const subscription = await events.subscribe<{
-      message: string;
-      topic?: string;
-    }>({ name: "test.message", arguments: { topic: "wanted" } });
-
-    // The first message is for another topic, so the filter drops it.
-    await client.callTool({
-      name: "emit_test_event",
-      arguments: { message: "skipped", topic: "other" },
-    });
-
-    const sent = await client.callTool({
-      name: "emit_test_event",
-      arguments: { message: "hello", topic: "wanted" },
-    });
-
-    expect(sent.structuredContent).toMatchObject({ subscriptions: 1 });
-    expect(await take(subscription, 1)).toEqual([
-      { message: "hello", topic: "wanted" },
-    ]);
-
-    await subscription.cancel();
-  });
-
-  it("reports an empty subscriber count when nobody is listening", async () => {
-    const { url } = await startApp();
-    const { client } = await connect(url);
-
-    const sent = await client.callTool({
-      name: "emit_test_event",
-      arguments: { message: "into the void" },
-    });
-
-    expect(sent.structuredContent).toMatchObject({ subscriptions: 0 });
-  });
-
   it("shows open subscriptions in events_status and ends them with end_subscriptions", async () => {
     const { url } = await startApp();
     const { client, events } = await connect(url);
 
     const subscription = await events.subscribe({
-      name: "test.message",
+      name: "ping.received",
       delivery: "push",
     });
 
@@ -310,16 +269,16 @@ describe("events extension", () => {
       Schema.decodeUnknownSync(StatusResult)(
         (await client.callTool({ name: "events_status", arguments: {} }))
           .structuredContent,
-      ).eventTypes.find((type) => type.name === "test.message");
+      ).eventTypes.find((type) => type.name === "ping.received");
 
     expect(await status()).toMatchObject({ push: 1, poll: 0, webhook: 0 });
 
     const ended = await client.callTool({
       name: "end_subscriptions",
-      arguments: { name: "test.message" },
+      arguments: { name: "ping.received" },
     });
 
-    expect(ended.structuredContent).toEqual({ ended: ["test.message"] });
+    expect(ended.structuredContent).toEqual({ ended: ["ping.received"] });
     // The server ended it, so the subscriber's loop fails with the error.
     await expect(take(subscription, 1)).rejects.toThrow();
     await vi.waitFor(async () => {

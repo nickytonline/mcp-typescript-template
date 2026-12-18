@@ -31,12 +31,14 @@ import { logger } from "./logger.ts";
  *   job changes, and subscribers can filter by `jobId`.
  * - `timer.tick` is an emit-only type fed by a timer, so a subscriber sees
  *   events with no tool call. It only runs while someone is subscribed.
- * - `test.message` is an emit-only type for trying things out: the
- *   `emit_test_event` tool sends one on demand, with an optional topic filter.
  *
  * `events_status` and `end_subscriptions` show who is subscribed
  * (`onSubscribe` / `onUnsubscribe`) and how a server ends subscriptions
  * (`terminate()`).
+ *
+ * Subscribing is always the client's job: the spec makes every `events/*`
+ * request client-initiated and leaves "when to subscribe" to the host. A
+ * server can only advertise its event types and describe them well.
  *
  * Events is experimental in the SDK and may change in a minor release.
  */
@@ -81,24 +83,6 @@ const TickPayloadSchema = toMcpSchema(
     tick: Schema.Number.annotate({
       description: "How many ticks this server has emitted so far",
     }),
-  }),
-);
-
-const TestMessageArgumentsSchema = toMcpSchema(
-  Schema.Struct({
-    topic: Schema.optional(
-      Schema.String.annotate({
-        description:
-          "Only deliver messages sent to this topic. Omit for every topic.",
-      }),
-    ),
-  }),
-);
-
-const TestMessagePayloadSchema = toMcpSchema(
-  Schema.Struct({
-    message: Schema.String,
-    topic: Schema.optional(Schema.String),
   }),
 );
 
@@ -317,18 +301,6 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
 
   handles.set("timer.tick", tickEvent);
 
-  const testMessage = extension.registerEvent("test.message", {
-    emitOnly: true,
-    description: "A message sent with the emit_test_event tool",
-    inputSchema: TestMessageArgumentsSchema,
-    payloadSchema: TestMessagePayloadSchema,
-    match: (_ctx, event, args) =>
-      args.topic === undefined || event.data.topic === args.topic,
-    ...track("test.message"),
-  });
-
-  handles.set("test.message", testMessage);
-
   return {
     extension,
     /** Appends to the log behind `ping.received`. */
@@ -336,11 +308,6 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
     /** Emits `job.updated` to every subscription whose `jobId` filter matches. */
     emitJobUpdate: (update: JobUpdate): Promise<void> =>
       jobUpdated.emit({ data: update }),
-    /** Emits `test.message`, to subscriptions whose `topic` filter matches. */
-    emitTestMessage: (message: string, topic?: string): Promise<void> =>
-      testMessage.emit({
-        data: topic === undefined ? { message } : { message, topic },
-      }),
     /** The event types this server publishes. */
     eventNames: (): string[] => [...handles.keys()],
     /** Open subscriptions per event type, by delivery mode. */

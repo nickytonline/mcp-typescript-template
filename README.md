@@ -13,7 +13,7 @@ This template provides:
 - **Oxlint anti-slop rules** - Vendored custom plugins in `tools/oxlint/anti-slop`, loaded by Vite+
 - **Docker** - Containerization support
 - **Example Tools** - `echo` and `elicit_echo` tools demonstrating tool implementation, structured output, annotations, and MCP elicitation
-- **Example Events extension** - `ping.received` and `job.updated` events (from the `ping` and `start_job` tools) delivered by poll, push or webhook through the SDK's `EventsExtension` (`io.modelcontextprotocol/events`)
+- **Example Events extension** - `ping.received`, `job.updated` and `timer.tick` events delivered by poll, push or webhook through the SDK's `EventsExtension` (`io.modelcontextprotocol/events`)
 - **Example Agent Skill** - `example-server` published through the MCP Skills extension (`skills/list`, `skills/get`, and `resources/read`)
 
 ## Getting Started
@@ -145,32 +145,66 @@ Both tools declare an `outputSchema` and return `structuredContent` alongside th
 
 ### Events extension
 
-The template includes an example of the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) (`io.modelcontextprotocol/events`, protocol revision `2026-07-28` or later), served with the SDK's `EventsExtension` from `@modelcontextprotocol/server/ext/events`. Events is experimental in the SDK and may change in a minor release.
+The template includes an example of the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) (`io.modelcontextprotocol/events`, protocol revision `2026-07-28` or later), served with the SDK's `EventsExtension` from `@modelcontextprotocol/server/ext/events`. Events is a Beta extension, and the SDK marks its API experimental, so it may change in a minor release.
 
-A client lists the event types with `events/list` and subscribes to one. The SDK serves every delivery mode from one definition:
+Events lets a client subscribe to things that happen on a server and have an agent react when they occur. The SDK serves every delivery mode from one definition:
 
 - **Poll** (`events/poll`): the client asks for new events every `nextPollMs` (2 s here, set by `defaultNextPollMs`). Works everywhere, including stateless hosts.
 - **Push** (`events/stream`): one long-lived request, and the server sends each event as it happens, with heartbeats.
 - **Webhook** (`events/subscribe`): the server POSTs signed events to a URL the client supplies. Needs a caller identity, so it is off by default (see below).
 
-Four event types show the ways to feed it, all in `src/events.ts`:
+#### What the template publishes
 
-| Event type      | Kind      | Fired by                                          | Notes                                                                                    |
-| --------------- | --------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ping.received` | `check`   | the `ping` tool                                   | The SDK asks an upstream log what happened since a cursor, so clients can resume.         |
-| `job.updated`   | emit-only | `start_job`, at start and after a random 0-10 s   | `emit()` pushes each change. Subscribe with `{ "jobId": "..." }` to follow one job.       |
-| `timer.tick`    | emit-only | a timer, every 5 s while someone is subscribed    | Needs no tool call, so a subscriber sees events on its own. The timer stops with the last subscription. |
-| `test.message`  | emit-only | the `emit_test_event` tool, on demand             | For trying things out. Subscribe with `{ "topic": "..." }` to only get messages for that topic. |
+Three event types, all in `src/events.ts`, show the ways to feed it:
 
-`ping` replies `PONG` (or the message you send, like Redis `PING`) and `start_job` returns a `jobId` immediately. `echo` is unaffected.
+| Event type      | Kind      | Fired by                                        | Shows                                                                                                  |
+| --------------- | --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `ping.received` | `check`   | the `ping` tool                                 | The SDK asks an upstream log what happened since a cursor, so clients can resume after a disconnect.    |
+| `job.updated`   | emit-only | `start_job`, at start and after a random 0-10 s | `emit()` from a tool, plus subscription arguments: subscribe with `{ "jobId": "..." }` to follow one job. |
+| `timer.tick`    | emit-only | a timer, every 5 s while someone is subscribed  | Events with no tool call, and a timer that runs only while subscribed (`onSubscribe` / `onUnsubscribe`). |
 
-Three more tools help you test it from any client:
+- `ping` replies `PONG`, or the message you send like Redis `PING`.
+- `start_job` returns a `jobId` at once and finishes later. Its result includes a `subscribe` hint naming the event to listen to.
+- `events_status` lists the open subscriptions per event type and delivery mode, so you can tell whether a client really is subscribed.
+- `end_subscriptions` ends subscriptions with `terminate()`, the way a server does when access is revoked.
+- `echo` is unaffected. None of these tools is required for Events: a server only needs the `EventsExtension` and its event types, and the tools here just feed or inspect them.
 
-- `emit_test_event` emits a `test.message` event on demand and says how many subscriptions were open, so you can tell whether anyone is listening.
-- `events_status` lists the open subscriptions for each event type, by delivery mode, built from `onSubscribe` and `onUnsubscribe`.
-- `end_subscriptions` ends one event type's subscriptions (or all of them) with `terminate()`, the way a server does when access is revoked.
+#### Subscribing is the client's job
 
-To try it, start the server with `npm run dev` and connect a client that supports the Events extension, which subscribes to an event type itself. Starting a job or pinging does not subscribe anyone: a client has to subscribe first, and then events arrive by whichever delivery mode it picked. [`src/events.test.ts`](src/events.test.ts) shows how to subscribe with the SDK's client extension (`@modelcontextprotocol/client/ext/events`) over poll, push and webhook.
+Calling `ping` or `start_job` does not subscribe you. The spec makes every `events/*` request client-initiated: "The client SDK chooses the mode and runs the loop. The model sees only the events that arrive." When a host subscribes, and whether it does so automatically after a tool call, is up to the host. The SEP lists how agent frameworks should expose events as an open SDK design question. A server can only advertise its event types and describe them well, which is what the `subscribe` hint and the example skill do.
+
+A client subscribes before it triggers anything, so it does not miss events. This is the whole client side, using the SDK:
+
+```ts
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
+
+const events = new EventsClientExtension();
+const client = new Client(
+  { name: "my-client", version: "1.0.0" },
+  { versionNegotiation: { mode: "auto" }, extensions: [events] },
+);
+
+await client.connect(
+  new StreamableHTTPClientTransport(new URL("http://127.0.0.1:3000/mcp")),
+);
+
+// Subscribe first. Webhook, push or poll is chosen for you.
+const subscription = await events.subscribe({ name: "job.updated" });
+
+await client.callTool({ name: "start_job", arguments: { durationMs: 3000 } });
+
+for await (const event of subscription) {
+  console.log(event.name, event.data, subscription.deliveryMode);
+}
+```
+
+[`src/events.test.ts`](src/events.test.ts) runs this end to end over poll, push and webhook. Client support for Events is still early: check the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix) and your client's docs. Claude Code documents an MCP events beta behind an experimental flag. Clients without Events support still see every tool as an ordinary tool.
+
+#### Webhooks and production
 
 Webhook delivery needs a caller identity, and the template has no authentication, so it is off by default. For local development, give the server a development principal and trust your receiver's origin. Never use this in production:
 
@@ -180,9 +214,7 @@ EVENTS_WEBHOOK_PRINCIPAL=demo EVENTS_TRUSTED_ORIGINS=http://127.0.0.1:8599 npm r
 
 In a real server, replace `getPrincipal` in `src/events.ts` with the user your token verifier authenticates (for example `ctx.http?.authInfo?.extra?.sub`), and drop `EVENTS_WEBHOOK_PRINCIPAL`.
 
-The event buffer, ping log and job timers live in this process, so a restart loses them and clients holding old cursors get `truncated`. With several replicas, use a shared `WebhookSubscriptionStore` and your own durable upstream. See the SDK's [Serve events](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/servers/events.md) guide.
-
-Clients that do not support Events still see `ping` and `start_job` as ordinary tools.
+The ping log, the event buffer and the job timers live in this process, so a restart loses them and clients holding old cursors get `truncated`. With several replicas, use a shared `WebhookSubscriptionStore` and your own durable upstream. See the SDK's [Serve events](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/servers/events.md) guide. Event payloads are untrusted data for the client that receives them, and receiving an event does not authorize follow-up actions.
 
 The template bundles an [example Agent Skill](skills/example-server/SKILL.md) that tells a client how to use `echo` and `elicit_echo`, and how to replace that guidance. On protocol revision `2026-07-28` or later, `server/discover` advertises `io.modelcontextprotocol/skills`. Clients that support the extension call `skills/list` or `skills/get` for `skill://example-server/SKILL.md`, then read the same bytes with `resources/read`. The listing includes a file manifest with SHA-256 digests and byte sizes, plus `ttlMs` and `cacheScope` freshness hints. Directory reads are left unimplemented.
 

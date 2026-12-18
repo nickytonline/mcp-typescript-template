@@ -166,6 +166,10 @@ describe("start_job tool", () => {
 
     expect(jobId).not.toBe("");
     expect(durationMs).toBe(5);
+    // The result names the event to subscribe to. It cannot subscribe the caller.
+    expect(result.structuredContent).toMatchObject({
+      subscribe: { name: "job.updated", arguments: { jobId } },
+    });
   });
 
   it("picks a random duration within 0-10 s when none is given", async () => {
@@ -182,22 +186,6 @@ describe("start_job tool", () => {
 });
 
 describe("events test tools", () => {
-  it("emit_test_event reports no subscribers when nobody is listening", async () => {
-    const { client } = await setupClientServer();
-
-    const result = await client.callTool({
-      name: "emit_test_event",
-      arguments: { message: "hi", topic: "t" },
-    });
-
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toEqual({
-      message: "hi",
-      topic: "t",
-      subscriptions: 0,
-    });
-  });
-
   it("events_status lists every event type", async () => {
     const { client } = await setupClientServer();
 
@@ -216,7 +204,6 @@ describe("events test tools", () => {
     expect(eventTypes.map((type) => type.name).sort()).toEqual([
       "job.updated",
       "ping.received",
-      "test.message",
       "timer.tick",
     ]);
   });
