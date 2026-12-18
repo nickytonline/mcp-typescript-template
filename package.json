@@ -16,8 +16,7 @@
     "lint:fix": "vp lint src/ scripts/ --fix",
     "format": "vp fmt \"src/**/*.ts\" \"scripts/**/*.mts\"",
     "format:check": "vp fmt --check \"src/**/*.ts\" \"scripts/**/*.mts\"",
-    "verify:skill-package": "node scripts/verify-skill-package.mts",
-    "demo:events": "node scripts/events-demo.mts"
+    "verify:skill-package": "node scripts/verify-skill-package.mts"
   },
   "keywords": [
     "mcp",

@@ -163,18 +163,12 @@ Three event types show the ways to feed it, all in `src/events.ts`:
 
 `ping` replies `PONG` (or the message you send, like Redis `PING`) and `start_job` returns a `jobId` immediately. `echo` is unaffected.
 
-To watch it work, start the server and run the demo client, which uses the SDK's own client extension:
+To try it, start the server with `npm run dev` and connect a client that supports the Events extension, which subscribes to an event type itself. Starting a job or pinging does not subscribe anyone: a client has to subscribe first, and then events arrive by whichever delivery mode it picked. [`src/events.test.ts`](src/events.test.ts) shows how to subscribe with the SDK's client extension (`@modelcontextprotocol/client/ext/events`) over poll, push and webhook.
 
-```bash
-npm run dev
-npm run demo:events              # poll and push
-```
-
-For webhook delivery, the template has no authentication, so give the server a development principal and trust the demo receiver. Never use this in production:
+Webhook delivery needs a caller identity, and the template has no authentication, so it is off by default. For local development, give the server a development principal and trust your receiver's origin. Never use this in production:
 
 ```bash
 EVENTS_WEBHOOK_PRINCIPAL=demo EVENTS_TRUSTED_ORIGINS=http://127.0.0.1:8599 npm run dev
-npm run demo:events -- --webhook
 ```
 
 In a real server, replace `getPrincipal` in `src/events.ts` with the user your token verifier authenticates (for example `ctx.http?.authInfo?.extra?.sub`), and drop `EVENTS_WEBHOOK_PRINCIPAL`.
