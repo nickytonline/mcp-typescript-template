@@ -4,7 +4,7 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -23,6 +23,17 @@ const TcpAddress = Schema.Struct({
 });
 
 const JobStartResult = Schema.Struct({ jobId: Schema.String });
+
+const StatusResult = Schema.Struct({
+  eventTypes: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      poll: Schema.Number,
+      push: Schema.Number,
+      webhook: Schema.Number,
+    }),
+  ),
+});
 
 const EVENT_TIMEOUT_MS = 5_000;
 
@@ -184,6 +195,7 @@ describe("events extension", () => {
     expect(types.map((type) => type.name).sort()).toEqual([
       "job.updated",
       "ping.received",
+      "test.message",
       "timer.tick",
     ]);
 
@@ -244,6 +256,76 @@ describe("events extension", () => {
       await subscription.cancel();
     });
   }
+
+  it("emits test.message on demand and filters by topic", async () => {
+    const { url } = await startApp();
+    const { client, events } = await connect(url);
+
+    const subscription = await events.subscribe<{
+      message: string;
+      topic?: string;
+    }>({ name: "test.message", arguments: { topic: "wanted" } });
+
+    // The first message is for another topic, so the filter drops it.
+    await client.callTool({
+      name: "emit_test_event",
+      arguments: { message: "skipped", topic: "other" },
+    });
+
+    const sent = await client.callTool({
+      name: "emit_test_event",
+      arguments: { message: "hello", topic: "wanted" },
+    });
+
+    expect(sent.structuredContent).toMatchObject({ subscriptions: 1 });
+    expect(await take(subscription, 1)).toEqual([
+      { message: "hello", topic: "wanted" },
+    ]);
+
+    await subscription.cancel();
+  });
+
+  it("reports an empty subscriber count when nobody is listening", async () => {
+    const { url } = await startApp();
+    const { client } = await connect(url);
+
+    const sent = await client.callTool({
+      name: "emit_test_event",
+      arguments: { message: "into the void" },
+    });
+
+    expect(sent.structuredContent).toMatchObject({ subscriptions: 0 });
+  });
+
+  it("shows open subscriptions in events_status and ends them with end_subscriptions", async () => {
+    const { url } = await startApp();
+    const { client, events } = await connect(url);
+
+    const subscription = await events.subscribe({
+      name: "test.message",
+      delivery: "push",
+    });
+
+    const status = async () =>
+      Schema.decodeUnknownSync(StatusResult)(
+        (await client.callTool({ name: "events_status", arguments: {} }))
+          .structuredContent,
+      ).eventTypes.find((type) => type.name === "test.message");
+
+    expect(await status()).toMatchObject({ push: 1, poll: 0, webhook: 0 });
+
+    const ended = await client.callTool({
+      name: "end_subscriptions",
+      arguments: { name: "test.message" },
+    });
+
+    expect(ended.structuredContent).toEqual({ ended: ["test.message"] });
+    // The server ended it, so the subscriber's loop fails with the error.
+    await expect(take(subscription, 1)).rejects.toThrow();
+    await vi.waitFor(async () => {
+      expect(await status()).toMatchObject({ push: 0 });
+    });
+  });
 
   it("filters job.updated by jobId and reports completion after the delay", async () => {
     const { url } = await startApp();

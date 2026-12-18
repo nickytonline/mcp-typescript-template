@@ -153,15 +153,22 @@ A client lists the event types with `events/list` and subscribes to one. The SDK
 - **Push** (`events/stream`): one long-lived request, and the server sends each event as it happens, with heartbeats.
 - **Webhook** (`events/subscribe`): the server POSTs signed events to a URL the client supplies. Needs a caller identity, so it is off by default (see below).
 
-Three event types show the ways to feed it, all in `src/events.ts`:
+Four event types show the ways to feed it, all in `src/events.ts`:
 
 | Event type      | Kind      | Fired by                                          | Notes                                                                                    |
 | --------------- | --------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `ping.received` | `check`   | the `ping` tool                                   | The SDK asks an upstream log what happened since a cursor, so clients can resume.         |
 | `job.updated`   | emit-only | `start_job`, at start and after a random 0-10 s   | `emit()` pushes each change. Subscribe with `{ "jobId": "..." }` to follow one job.       |
 | `timer.tick`    | emit-only | a timer, every 5 s while someone is subscribed    | Needs no tool call, so a subscriber sees events on its own. The timer stops with the last subscription. |
+| `test.message`  | emit-only | the `emit_test_event` tool, on demand             | For trying things out. Subscribe with `{ "topic": "..." }` to only get messages for that topic. |
 
 `ping` replies `PONG` (or the message you send, like Redis `PING`) and `start_job` returns a `jobId` immediately. `echo` is unaffected.
+
+Three more tools help you test it from any client:
+
+- `emit_test_event` emits a `test.message` event on demand and says how many subscriptions were open, so you can tell whether anyone is listening.
+- `events_status` lists the open subscriptions for each event type, by delivery mode, built from `onSubscribe` and `onUnsubscribe`.
+- `end_subscriptions` ends one event type's subscriptions (or all of them) with `terminate()`, the way a server does when access is revoked.
 
 To try it, start the server with `npm run dev` and connect a client that supports the Events extension, which subscribes to an event type itself. Starting a job or pinging does not subscribe anyone: a client has to subscribe first, and then events arrive by whichever delivery mode it picked. [`src/events.test.ts`](src/events.test.ts) shows how to subscribe with the SDK's client extension (`@modelcontextprotocol/client/ext/events`) over poll, push and webhook.
 

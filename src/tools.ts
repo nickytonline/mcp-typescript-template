@@ -87,6 +87,64 @@ const StartJobOutputSchema = toMcpSchema(
   }),
 );
 
+const EmitTestEventInputSchema = toMcpSchema(
+  Schema.Struct({
+    message: Schema.String.annotate({
+      description: "The message to put in the test.message event",
+    }),
+    topic: Schema.optional(
+      Schema.String.annotate({
+        description:
+          "Optional topic. Subscriptions with a topic filter only receive matching messages.",
+      }),
+    ),
+  }),
+);
+
+const EmitTestEventOutputSchema = toMcpSchema(
+  Schema.Struct({
+    message: Schema.String,
+    topic: Schema.optional(Schema.String),
+    subscriptions: Schema.Number.annotate({
+      description:
+        "Open test.message subscriptions when the event was emitted, before topic filters. 0 means nobody is listening.",
+    }),
+  }),
+);
+
+const EventsStatusOutputSchema = toMcpSchema(
+  Schema.Struct({
+    eventTypes: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        poll: Schema.Number,
+        push: Schema.Number,
+        webhook: Schema.Number,
+      }),
+    ).annotate({
+      description: "Open subscriptions per event type, by delivery mode",
+    }),
+  }),
+);
+
+const EndSubscriptionsInputSchema = toMcpSchema(
+  Schema.Struct({
+    name: Schema.optional(
+      Schema.String.annotate({
+        description: "Event type to end. Omit to end every subscription.",
+      }),
+    ),
+  }),
+);
+
+const EndSubscriptionsOutputSchema = toMcpSchema(
+  Schema.Struct({
+    ended: Schema.Array(Schema.String).annotate({
+      description: "Event types that had subscriptions, which were ended",
+    }),
+  }),
+);
+
 const AcceptedElicitationSchema = Schema.Struct({
   message: Schema.String,
 });
@@ -175,6 +233,58 @@ export function registerTools(
       },
     },
     (args, ctx) => runMcpEffect(startJob(args, ctx, events)),
+  );
+
+  server.registerTool(
+    "emit_test_event",
+    {
+      title: "Emit Test Event",
+      description:
+        "Emits a test.message event on demand, with an optional topic. Subscribe to test.message first (optionally with the same topic) to see it arrive. The result says how many subscriptions were open.",
+      inputSchema: EmitTestEventInputSchema,
+      outputSchema: EmitTestEventOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args, ctx) => runMcpEffect(emitTestEvent(args, ctx, events)),
+  );
+
+  server.registerTool(
+    "events_status",
+    {
+      title: "Events Status",
+      description:
+        "Shows how many subscriptions are open for each event type, by delivery mode (poll, push, webhook). Use it to check that a client really is subscribed.",
+      outputSchema: EventsStatusOutputSchema,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (ctx) => runMcpEffect(eventsStatus(ctx, events)),
+  );
+
+  server.registerTool(
+    "end_subscriptions",
+    {
+      title: "End Subscriptions",
+      description:
+        "Ends every open subscription of one event type, or of all of them, the way a server does when access is revoked. Subscribers get a terminated error and must subscribe again.",
+      inputSchema: EndSubscriptionsInputSchema,
+      outputSchema: EndSubscriptionsOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args, ctx) => runMcpEffect(endSubscriptions(args, ctx, events)),
   );
 }
 
@@ -383,5 +493,110 @@ function startJob(
     );
 
     return createTextResult({ jobId, durationMs });
+  });
+}
+
+/** Emits a `test.message` event on demand, so a subscriber can be tried out. */
+function emitTestEvent(
+  args: { message: string; topic?: string | undefined },
+  ctx: ServerContext,
+  events: ExampleEvents,
+): Effect.Effect<CallToolResult> {
+  return Effect.gen(function* () {
+    const toolName = "emit_test_event";
+    const requestId = ctx.mcpReq.id;
+    const subscriptions = events.subscriberCount("test.message");
+
+    const emitted = yield* Effect.tryPromise({
+      try: () => events.emitTestMessage(args.message, args.topic),
+      catch: (error) => error,
+    }).pipe(Effect.result);
+
+    if (Result.isFailure(emitted)) {
+      yield* logger.error(
+        {
+          toolName,
+          requestId,
+          error:
+            emitted.failure instanceof Error
+              ? emitted.failure.message
+              : String(emitted.failure),
+        },
+        "Tool execution failed",
+      );
+
+      return createErrorResult({ error: "Failed to emit the test event" });
+    }
+
+    yield* logger.info({ toolName, requestId, subscriptions }, "Tool executed");
+
+    const base = { message: args.message, subscriptions };
+
+    const data =
+      args.topic === undefined ? base : { ...base, topic: args.topic };
+
+    return createTextResult(data);
+  });
+}
+
+/** Reports who is subscribed to each event type, by delivery mode. */
+function eventsStatus(
+  ctx: ServerContext,
+  events: ExampleEvents,
+): Effect.Effect<CallToolResult> {
+  return Effect.gen(function* () {
+    const toolName = "events_status";
+    const requestId = ctx.mcpReq.id;
+
+    yield* logger.info({ toolName, requestId }, "Tool executed");
+
+    return createTextResult({ eventTypes: events.status() });
+  });
+}
+
+/** Ends subscriptions with a `forbidden` error, as a server does when access is revoked. */
+function endSubscriptions(
+  args: { name?: string | undefined },
+  ctx: ServerContext,
+  events: ExampleEvents,
+): Effect.Effect<CallToolResult> {
+  return Effect.gen(function* () {
+    const toolName = "end_subscriptions";
+    const requestId = ctx.mcpReq.id;
+    const known = events.eventNames();
+
+    if (args.name !== undefined && !known.includes(args.name)) {
+      return createErrorResult({
+        error: `Unknown event type: ${args.name}. Known: ${known.join(", ")}`,
+      });
+    }
+
+    const ended = yield* Effect.tryPromise({
+      try: () => events.endSubscriptions(args.name),
+      catch: (error) => error,
+    }).pipe(Effect.result);
+
+    if (Result.isFailure(ended)) {
+      yield* logger.error(
+        {
+          toolName,
+          requestId,
+          error:
+            ended.failure instanceof Error
+              ? ended.failure.message
+              : String(ended.failure),
+        },
+        "Tool execution failed",
+      );
+
+      return createErrorResult({ error: "Failed to end the subscriptions" });
+    }
+
+    yield* logger.info(
+      { toolName, requestId, ended: ended.success.length },
+      "Tool executed",
+    );
+
+    return createTextResult({ ended: ended.success });
   });
 }

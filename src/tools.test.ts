@@ -181,6 +181,58 @@ describe("start_job tool", () => {
   });
 });
 
+describe("events test tools", () => {
+  it("emit_test_event reports no subscribers when nobody is listening", async () => {
+    const { client } = await setupClientServer();
+
+    const result = await client.callTool({
+      name: "emit_test_event",
+      arguments: { message: "hi", topic: "t" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      message: "hi",
+      topic: "t",
+      subscriptions: 0,
+    });
+  });
+
+  it("events_status lists every event type", async () => {
+    const { client } = await setupClientServer();
+
+    const result = await client.callTool({
+      name: "events_status",
+      arguments: {},
+    });
+
+    const { eventTypes } = Schema.decodeUnknownSync(
+      Schema.Struct({
+        eventTypes: Schema.Array(Schema.Struct({ name: Schema.String })),
+      }),
+      { onExcessProperty: "ignore" },
+    )(result.structuredContent);
+
+    expect(eventTypes.map((type) => type.name).sort()).toEqual([
+      "job.updated",
+      "ping.received",
+      "test.message",
+      "timer.tick",
+    ]);
+  });
+
+  it("end_subscriptions rejects an unknown event type", async () => {
+    const { client } = await setupClientServer();
+
+    const result = await client.callTool({
+      name: "end_subscriptions",
+      arguments: { name: "nope" },
+    });
+
+    expect(result.isError).toBe(true);
+  });
+});
+
 describe("elicit_echo tool", () => {
   it("echoes the message the user provides via elicitation", async () => {
     const { client } = await setupClientServer({

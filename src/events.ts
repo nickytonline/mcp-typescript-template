@@ -1,5 +1,8 @@
 import {
+  type EventContext,
+  EventsError,
   EventsExtension,
+  type EventHandle,
   type EventResult,
   type EventsOptions,
 } from "@modelcontextprotocol/server/ext/events";
@@ -28,6 +31,12 @@ import { logger } from "./logger.ts";
  *   job changes, and subscribers can filter by `jobId`.
  * - `timer.tick` is an emit-only type fed by a timer, so a subscriber sees
  *   events with no tool call. It only runs while someone is subscribed.
+ * - `test.message` is an emit-only type for trying things out: the
+ *   `emit_test_event` tool sends one on demand, with an optional topic filter.
+ *
+ * `events_status` and `end_subscriptions` show who is subscribed
+ * (`onSubscribe` / `onUnsubscribe`) and how a server ends subscriptions
+ * (`terminate()`).
  *
  * Events is experimental in the SDK and may change in a minor release.
  */
@@ -72,6 +81,24 @@ const TickPayloadSchema = toMcpSchema(
     tick: Schema.Number.annotate({
       description: "How many ticks this server has emitted so far",
     }),
+  }),
+);
+
+const TestMessageArgumentsSchema = toMcpSchema(
+  Schema.Struct({
+    topic: Schema.optional(
+      Schema.String.annotate({
+        description:
+          "Only deliver messages sent to this topic. Omit for every topic.",
+      }),
+    ),
+  }),
+);
+
+const TestMessagePayloadSchema = toMcpSchema(
+  Schema.Struct({
+    message: Schema.String,
+    topic: Schema.optional(Schema.String),
   }),
 );
 
@@ -190,11 +217,40 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
 
   const extension = new EventsExtension(options);
 
-  extension.registerEvent("ping.received", {
-    description: "The ping tool was called",
-    payloadSchema: PingPayloadSchema,
-    check: (ctx, _args, cursor) => pingLog.read(cursor, ctx.maxEvents),
-  });
+  // Who is subscribed, by event type and delivery mode. `onSubscribe` runs when
+  // a subscription starts and `onUnsubscribe` when it ends, by request, expiry
+  // or `terminate()`. A poll subscription is a lease, so it stays counted until
+  // the lease expires after the client stops polling.
+  const subscriptions = new Map<string, Map<string, EventContext["mode"]>>();
+  const handles = new Map<string, EventHandle>();
+
+  function subscriberCount(name: string): number {
+    return subscriptions.get(name)?.size ?? 0;
+  }
+
+  function track(name: string) {
+    return {
+      onSubscribe: (ctx: EventContext): void => {
+        const open = subscriptions.get(name) ?? new Map();
+
+        open.set(ctx.subscriptionId, ctx.mode);
+        subscriptions.set(name, open);
+      },
+      onUnsubscribe: (ctx: EventContext): void => {
+        subscriptions.get(name)?.delete(ctx.subscriptionId);
+      },
+    };
+  }
+
+  handles.set(
+    "ping.received",
+    extension.registerEvent("ping.received", {
+      description: "The ping tool was called",
+      payloadSchema: PingPayloadSchema,
+      check: (ctx, _args, cursor) => pingLog.read(cursor, ctx.maxEvents),
+      ...track("ping.received"),
+    }),
+  );
 
   const jobUpdated = extension.registerEvent("job.updated", {
     emitOnly: true,
@@ -203,13 +259,16 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
     payloadSchema: JobPayloadSchema,
     match: (_ctx, event, args) =>
       args.jobId === undefined || event.data.jobId === args.jobId,
+    ...track("job.updated"),
   });
+
+  handles.set("job.updated", jobUpdated);
 
   // timer.tick: a demo of events that arrive on their own. The timer starts
   // with the first subscription and stops with the last, so an idle server
-  // runs nothing. `onUnsubscribe` also fires when a poll lease expires.
+  // runs nothing.
   const tickIntervalMs = settings.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
-  const tickSubscribers = new Set<string>();
+  const tickTracking = track("timer.tick");
   let ticks = 0;
   let tickTimer: NodeJS.Timeout | undefined;
 
@@ -236,7 +295,7 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
   }
 
   function stopTickingWhenIdle(): void {
-    if (tickSubscribers.size > 0 || !tickTimer) return;
+    if (subscriberCount("timer.tick") > 0 || !tickTimer) return;
 
     clearInterval(tickTimer);
     tickTimer = undefined;
@@ -247,14 +306,28 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
     description: `Fires every ${tickIntervalMs / 1000} s while subscribed`,
     payloadSchema: TickPayloadSchema,
     onSubscribe: (ctx) => {
-      tickSubscribers.add(ctx.subscriptionId);
+      tickTracking.onSubscribe(ctx);
       startTicking();
     },
     onUnsubscribe: (ctx) => {
-      tickSubscribers.delete(ctx.subscriptionId);
+      tickTracking.onUnsubscribe(ctx);
       stopTickingWhenIdle();
     },
   });
+
+  handles.set("timer.tick", tickEvent);
+
+  const testMessage = extension.registerEvent("test.message", {
+    emitOnly: true,
+    description: "A message sent with the emit_test_event tool",
+    inputSchema: TestMessageArgumentsSchema,
+    payloadSchema: TestMessagePayloadSchema,
+    match: (_ctx, event, args) =>
+      args.topic === undefined || event.data.topic === args.topic,
+    ...track("test.message"),
+  });
+
+  handles.set("test.message", testMessage);
 
   return {
     extension,
@@ -263,6 +336,49 @@ export function createExampleEvents(settings: ExampleEventsSettings = {}) {
     /** Emits `job.updated` to every subscription whose `jobId` filter matches. */
     emitJobUpdate: (update: JobUpdate): Promise<void> =>
       jobUpdated.emit({ data: update }),
+    /** Emits `test.message`, to subscriptions whose `topic` filter matches. */
+    emitTestMessage: (message: string, topic?: string): Promise<void> =>
+      testMessage.emit({
+        data: topic === undefined ? { message } : { message, topic },
+      }),
+    /** The event types this server publishes. */
+    eventNames: (): string[] => [...handles.keys()],
+    /** Open subscriptions per event type, by delivery mode. */
+    status: () =>
+      [...handles.keys()].map((name) => {
+        const modes = { poll: 0, push: 0, webhook: 0 };
+
+        for (const mode of subscriptions.get(name)?.values() ?? []) {
+          modes[mode] += 1;
+        }
+
+        return { name, ...modes };
+      }),
+    subscriberCount,
+    /**
+     * Ends every subscription of one event type (or of all of them) with a
+     * `forbidden` error, as a server would when access is revoked. Returns the
+     * event types that had subscriptions.
+     */
+    endSubscriptions: async (name?: string): Promise<string[]> => {
+      const ended: string[] = [];
+
+      for (const [eventName, handle] of handles) {
+        if (name !== undefined && name !== eventName) continue;
+
+        if (subscriberCount(eventName) === 0) continue;
+
+        ended.push(eventName);
+        await handle.terminate(
+          new EventsError(
+            "forbidden",
+            "Subscriptions ended by the end_subscriptions tool",
+          ),
+        );
+      }
+
+      return ended;
+    },
   };
 }
 
